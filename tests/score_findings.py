@@ -16,14 +16,25 @@ def main() -> None:
     tallies: dict[str, Counter[str]] = defaultdict(Counter)
     repositories: set[str] = set()
     reviewed: set[tuple[str, str, str]] = set()
-    with args.labels.open(encoding="utf-8") as source:
+    with args.labels.open(encoding="utf-8-sig") as source:
         for line, text in enumerate(source, 1):
             if not text.strip():
                 continue
-            row = json.loads(text)
-            repository, revision, rule, fingerprint = (
-                row[key] for key in ("repository", "revision", "rule", "fingerprint")
-            )
+            try:
+                row = json.loads(text)
+                repository, revision, rule, fingerprint = (
+                    row[key]
+                    for key in ("repository", "revision", "rule", "fingerprint")
+                )
+                if not all(
+                    isinstance(field, str) and field
+                    for field in (repository, revision, rule, fingerprint)
+                ):
+                    parser.error(
+                        f"line {line}: finding identifiers must be nonempty strings"
+                    )
+            except (json.JSONDecodeError, KeyError, TypeError) as exc:
+                parser.error(f"line {line}: invalid finding record ({exc})")
             verdict = row.get("verdict", "pending")
             if verdict not in {"accepted", "false_positive", "pending"}:
                 parser.error(f"line {line}: unknown verdict {verdict!r}")
