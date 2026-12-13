@@ -9,6 +9,27 @@ base install has zero runtime dependencies and requires Python 3.11 or later.
 See the [integration guide](docs/integrations.md) for framework-aware settings
 checks, PR-only reporting, cleanup diffs, and editor diagnostics.
 
+## Benchmarks
+
+BranchDust scanned **87,963 Python lines in FastAPI in 1.51 s** on this run.
+The four-rule fixture verified detection of a stale env key, an unreachable
+flag branch, an orphaned helper, and a disabled CI step.
+
+| Workload | Python lines | Output | Median | Cleanup candidates |
+|---|---:|---|---:|---:|
+| Four-rule fixture | 7 | JSON | 142 ms | 4 verified |
+| Starlette 0.46.2 | 17,229 | Quiet | 394 ms | 0 |
+| FastAPI 0.115.12 | 87,963 | Quiet | 1.51 s | 0 |
+| FastAPI 0.115.12 | 87,963 | JSON | 1.44 s | 0 |
+| FastAPI with four seeded cleanup cases | 87,970 | JSON | 2.26 s | 4 verified |
+| Synthetic stress fixture | 100,000 | Quiet | 1.63 s | 50,000 expected |
+
+Medians are from nine fresh CLI processes per case on Windows with Python
+3.12. All cases completed with zero skipped inputs and zero rule errors.
+The 100,000-line stress result is above the 250 ms performance target.
+See the [benchmark methodology and pinned inputs](docs/benchmarks.md) to
+reproduce the results.
+
 ## Quickstart
 
 ```bash
