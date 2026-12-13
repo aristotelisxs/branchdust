@@ -11,9 +11,11 @@ checks, PR-only reporting, cleanup diffs, and editor diagnostics.
 
 ## Benchmarks
 
-BranchDust scanned **87,963 Python lines in FastAPI in 1.51 s** on this run.
-The four-rule fixture verified detection of a stale env key, an unreachable
-flag branch, an orphaned helper, and a disabled CI step.
+BranchDust scanned **87,963 Python lines in FastAPI in 1.51 s**. FastAPI and
+Starlette are open-source Python web frameworks. These runs cover their full
+release checkouts, including tests and examples. The seeded cases test one
+known issue per rule. The stress fixture contains 50,000 deliberately unused
+functions.
 
 | Workload | Python lines | Output | Median | Cleanup candidates |
 |---|---:|---|---:|---:|
@@ -25,7 +27,8 @@ flag branch, an orphaned helper, and a disabled CI step.
 | Synthetic stress fixture | 100,000 | Quiet | 1.63 s | 50,000 expected |
 
 Medians are from nine fresh CLI processes per case on Windows with Python
-3.12. All cases completed with zero skipped inputs and zero rule errors.
+3.12 and include startup, scanning, and output. All cases completed with
+zero skipped inputs and zero rule errors.
 The 100,000-line stress result is above the 250 ms performance target.
 See the [benchmark methodology and pinned inputs](docs/benchmarks.md) to
 reproduce the results.
