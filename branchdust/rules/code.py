@@ -1,92 +1,61 @@
-"""Dead code: private module-level functions/classes with no references.
-
-
-
-Conservative by default: only *private* symbols (names starting with ``_``)
-
-that are never referenced anywhere in the project are reported — these are
-
-almost never part of the public API and are safe to remove.
-
-
-
-When ``project.aggressive`` is ``True`` (opt-in via ``--aggressive``) the rule
-
-also flags *public* top-level symbols with no in-repo references, but marks
-
-them as "verify before removing" because external consumers may still import
-
-them.
-
-
-
-Only top-level (module-level) definitions are considered.  Nested helpers are
-
-out of scope (their "dead-ness" is harder to define and less valuable).
-
-
-
-The *what-is-dead* decision now lives in the reference graph
-
-(:class:`.graph.ReferenceGraph`); this rule only translates graph results into
-
-findings so the human-readable messages stay stable.
-
-"""
+"""Find Python definitions outside the statically reachable module graph."""
 
 from __future__ import annotations
 
-from ..core import Finding, Project, Severity
+from ..core import CleanupAnchor, Finding, Project, Severity, SourceSpan
+from ..symbols import unreachable
 
 __all__ = ["find_dead_code"]
 
 
 def find_dead_code(project: Project) -> list[Finding]:
-    """Report module-level functions/classes that are never referenced."""
-
+    """Report unreachable top-level definitions and group connected candidates."""
     graph = project.graph
-
-    if graph is None or project.skipped_python:
+    if graph is None:
         return []
-
+    dead_lines: dict[str, dict[int, CleanupAnchor]] = {}
+    for path, usage, _ in graph.dead_flag_usages():
+        if usage.span and usage.kind == "if":
+            anchor = CleanupAnchor(
+                "flag", usage.name, path, usage.assignment_line or usage.line
+            )
+            for line in range(usage.span[0], usage.span[1] + 1):
+                dead_lines.setdefault(path, {})[line] = anchor
     findings: list[Finding] = []
-
-    for node in graph.dead_definitions(project.aggressive):
-        if node.is_private:
-            message = (
-                f"Private top-level `{node.name}` has no references in the project."
-            )
-
-            severity: Severity = Severity.LOW
-
-            evidence = (
-                "No matching reference in the scanned Python files. "
-                "Verify dynamic registration and external consumers before removing."
-            )
-
-        else:
-            message = (
-                f"Public top-level `{node.name}` has no in-repo references "
-                "(aggressive mode)."
-            )
-
-            severity = Severity.MEDIUM
-
-            evidence = (
-                "No in-repo references, but external consumers may import it "
-                "-- verify before removing."
-            )
-
+    for symbol, cluster in unreachable(project, dead_lines):
+        node = symbol.node
+        private = node.name.startswith("_")
+        visibility = "Private" if private else "Public"
+        suffix = "" if private else " (aggressive mode)"
+        previous = (
+            f"Private top-level `{node.name}` has no references in the project."
+            if private
+            else f"Public top-level `{node.name}` has no in-repo references "
+            "(aggressive mode)."
+        )
         findings.append(
             Finding(
                 kind="code",
-                severity=severity,
-                message=message,
-                path=node.file,
-                line=node.line,
-                evidence=evidence,
+                severity=Severity.LOW if private else Severity.MEDIUM,
+                message=f"{visibility} top-level `{node.name}` is unreachable{suffix}.",
+                previous_message=previous,
+                path=symbol.path,
+                line=node.lineno,
+                evidence=(
+                    "No path from a recognized entry point. "
+                    "Check dynamic and external callers."
+                ),
                 subject=node.name,
+                anchor=symbol.anchor,
+                cluster=cluster,
+                span=SourceSpan(
+                    symbol.path, node.lineno, node.end_lineno or node.lineno
+                ),
+                confidence="medium"
+                if private
+                and not project.skipped_python
+                and symbol.path not in project.dynamic_modules
+                else "low",
             )
         )
-
     return findings

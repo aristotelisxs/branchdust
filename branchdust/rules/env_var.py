@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..core import Finding, Project, Severity
+from ..core import Finding, Project, Severity, SourceSpan
 
 __all__ = ["find_dead_env_vars"]
 
@@ -22,17 +22,20 @@ def find_dead_env_vars(project: Project) -> list[Finding]:
 
     graph = project.graph
 
-    if graph is None or project.skipped_python:
+    if graph is None or project.unknown_references or project.env_references_incomplete:
         return []
 
     findings: list[Finding] = []
 
     for name, declared in graph.dead_env_vars():
+        if name in project.uncertain_names or name.casefold() in project.env_casefold:
+            continue
         first = declared[0] if declared else None
         locations = [
             f"{path}:{line}" if (line := project.env_lines.get((path, name))) else path
             for path in declared
         ]
+        line = project.env_lines.get((first, name)) if first is not None else None
 
         findings.append(
             Finding(
@@ -43,9 +46,7 @@ def find_dead_env_vars(project: Project) -> list[Finding]:
                     "in scanned Python."
                 ),
                 path=first,
-                line=project.env_lines.get((first, name))
-                if first is not None
-                else None,
+                line=line,
                 subject=name,
                 previous_message=(
                     f"Env var `{name}` is declared but never referenced "
@@ -53,8 +54,14 @@ def find_dead_env_vars(project: Project) -> list[Finding]:
                 ),
                 evidence=(
                     f"Declared in {', '.join(locations)}. Checked literal "
-                    "os.environ and os.getenv lookups."
+                    "Python settings and supported deployment references."
                 ),
+                confidence="low"
+                if (project.skipped_python or project.dynamic_modules)
+                else "medium",
+                span=SourceSpan(first, line, line) if first and line else None,
+                removable=len(declared) == 1
+                and not (project.skipped_python or project.dynamic_modules),
             )
         )
 

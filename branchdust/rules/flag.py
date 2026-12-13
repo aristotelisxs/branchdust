@@ -22,7 +22,7 @@ findings so the human-readable messages stay stable.
 
 from __future__ import annotations
 
-from ..core import CleanupAnchor, Finding, Project, Severity
+from ..core import CleanupAnchor, Finding, Project, Severity, SourceSpan
 
 __all__ = ["find_dead_flags"]
 
@@ -65,6 +65,14 @@ def find_dead_flags(project: Project) -> list[Finding]:
 
             severity = Severity.HIGH
 
+        span = SourceSpan(rel, *usage.span) if usage.span else None
+        location = usage.assignment_line or usage.line
+        evidence = (
+            f"`{usage.name} = {actual}` "
+            f"(module-level assignment on line {usage.assignment_line})"
+            if usage.assignment_line
+            else f"Literal `{actual}` condition on line {usage.line}."
+        )
         findings.append(
             Finding(
                 kind="flag",
@@ -72,12 +80,15 @@ def find_dead_flags(project: Project) -> list[Finding]:
                 message=message,
                 path=rel,
                 line=usage.line,
-                evidence=(
-                    f"`{usage.name} = {actual}` "
-                    f"(module-level assignment on line {usage.assignment_line})"
-                ),
+                evidence=evidence,
                 subject=usage.name,
-                anchor=CleanupAnchor("flag", usage.name, rel, usage.assignment_line),
+                anchor=CleanupAnchor("flag", usage.name, rel, location),
+                span=span,
+                edit_span=SourceSpan(rel, usage.line, span.end)
+                if usage.removable and span
+                else None,
+                removable=usage.removable,
+                confidence="high",
             )
         )
 

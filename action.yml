@@ -1,0 +1,117 @@
+name: BranchDust
+description: Scan a checkout for stale Python configuration, flags, code, and CI steps.
+author: aristotelisxs
+branding:
+  icon: git-branch
+  color: green
+
+inputs:
+  path:
+    description: Directory to scan
+    default: "."
+  aggressive:
+    description: Enable aggressive code and workflow checks
+    default: "false"
+  ignore:
+    description: Comma-separated ignore patterns
+    default: ""
+  sarif:
+    description: Write a SARIF file at this path
+    default: ""
+  baseline:
+    description: Baseline to read
+    default: ""
+  baseline_update:
+    description: Baseline to write
+    default: ""
+  changed_since:
+    description: Git revision to compare when selecting findings
+    default: ""
+  annotate:
+    description: Post one inline pull-request review when permitted
+    default: "true"
+  token:
+    description: GitHub token with pull-requests write permission
+    default: ${{ github.token }}
+  units:
+    description: Print cleanup groups
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+
+    - name: Install branchdust from the action's checkout
+      shell: bash
+      run: python -m pip install "${GITHUB_ACTION_PATH}[ci]"
+
+    - name: Run branchdust
+      id: scan
+      shell: bash
+      env:
+        SCAN_CHANGED: ${{ inputs.changed_since }}
+        SCAN_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        SCAN_ANNOTATE: ${{ inputs.annotate }}
+        SCAN_PATH: ${{ inputs.path }}
+        SCAN_AGGRESSIVE: ${{ inputs.aggressive }}
+        SCAN_IGNORE: ${{ inputs.ignore }}
+        SCAN_SARIF: ${{ inputs.sarif }}
+        SCAN_BASELINE: ${{ inputs.baseline }}
+        SCAN_BASELINE_UPDATE: ${{ inputs.baseline_update }}
+        SCAN_UNITS: ${{ inputs.units }}
+      run: |
+        set -euo pipefail
+        args=()
+        [[ "$SCAN_AGGRESSIVE" == "true" ]] && args+=(--aggressive)
+        [[ "$SCAN_UNITS" == "true" ]] && args+=(--units)
+        if [[ -n "$SCAN_IGNORE" ]]; then
+          IFS=',' read -ra patterns <<< "$SCAN_IGNORE"
+          for pattern in "${patterns[@]}"; do
+            [[ -n "$pattern" ]] && args+=(--ignore="$pattern")
+          done
+        fi
+        [[ -n "$SCAN_BASELINE" ]] && args+=(--baseline="$SCAN_BASELINE")
+        [[ -n "$SCAN_BASELINE_UPDATE" ]] && args+=(--baseline-update="$SCAN_BASELINE_UPDATE")
+        [[ -n "$SCAN_SARIF" ]] && args+=(--sarif="$SCAN_SARIF")
+        [[ -n "$SCAN_CHANGED" ]] && args+=(--changed-since="$SCAN_CHANGED")
+        branchdust "${args[@]}" -- "$SCAN_PATH"
+        if [[ "$SCAN_ANNOTATE" == "true" && -n "$SCAN_PR_BASE" ]]; then
+          base="${SCAN_CHANGED:-$SCAN_PR_BASE}"
+          if [[ -n "$SCAN_BASELINE_UPDATE" ]]; then
+            exit 0
+          fi
+          if ! git -C "$SCAN_PATH" rev-parse --verify --end-of-options "$base^{commit}" >/dev/null 2>&1; then
+            echo "::notice::BranchDust inline annotations require the PR base commit. Use fetch-depth: 0."
+            exit 0
+          fi
+          report=$(mktemp "$RUNNER_TEMP/branchdust.XXXXXX")
+          review_args=()
+          for arg in "${args[@]}"; do
+            case "$arg" in
+              --aggressive|--ignore=*|--baseline=*) review_args+=("$arg") ;;
+            esac
+          done
+          branchdust "${review_args[@]}" --changed-since="$base" --json -- "$SCAN_PATH" > "$report"
+          echo "report=$report" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Annotate pull request
+      if: >-
+        steps.scan.outputs.report != '' &&
+        github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.actor != 'dependabot[bot]'
+      uses: actions/github-script@v8
+      env:
+        BRANCHDUST_REPORT: ${{ steps.scan.outputs.report }}
+        BRANCHDUST_SCAN_PATH: ${{ inputs.path }}
+        BRANCHDUST_ACTION_PATH: ${{ github.action_path }}
+      with:
+        github-token: ${{ inputs.token }}
+        script: |
+          const annotate = require(process.env.BRANCHDUST_ACTION_PATH + '/integrations/review.cjs')
+          await annotate({github, context, core})

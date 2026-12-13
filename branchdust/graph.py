@@ -35,33 +35,7 @@ from typing import Any
 from .bindings import binding_counts
 from .core import Project, ScanIssue
 
-__all__ = ["CIJobNode", "DefNode", "FlagUsage", "ReferenceGraph", "build_graph"]
-
-
-# Module-level names that are never flagged as dead (protocol / entry points).
-
-NEVER_FLAG = {"__init__", "__repr__", "__str__", "__getattr__", "__setattr__"}
-
-
-@dataclass(frozen=True)
-class DefNode:
-    """A module-level (top-level) function or class definition.
-
-
-
-    ``file`` is the path relative to the scanned root, ``line`` is the 1-indexed
-
-    def line, ``is_private`` reflects whether the name starts with ``_``.
-
-    """
-
-    name: str
-
-    file: str
-
-    line: int
-
-    is_private: bool
+__all__ = ["CIJobNode", "FlagUsage", "ReferenceGraph", "build_graph"]
 
 
 @dataclass(frozen=True)
@@ -88,6 +62,8 @@ class FlagUsage:
 
     has_orelse: bool
     assignment_line: int
+    span: tuple[int, int] | None = None
+    removable: bool = False
 
 
 @dataclass(frozen=True)
@@ -112,12 +88,13 @@ class CIJobNode:
 
     has_steps: bool
 
-    dead_steps: tuple[tuple[int, str, str], ...]
+    dead_steps: tuple[tuple[int, str, str, int, bool], ...]
 
     needs: tuple[str, ...]
     line: int
     needs_line: int | None
     uses_workflow: bool
+    local_uses: tuple[str, ...] = ()
 
     def is_dead(self) -> bool:
         """Return whether the job has neither steps nor a reusable workflow."""
@@ -134,16 +111,6 @@ class ReferenceGraph:
     Built by :func:`build_graph`.  All fields are read-only once constructed.
 
     """
-
-    # --- code -------------------------------------------------------------
-
-    # Every top-level (module-level) def/class, in collection order.
-
-    definitions: list[DefNode]
-
-    # Every name referenced anywhere in the project (Name.id + Attribute.attr).
-
-    references: frozenset[str]
 
     # --- env vars ---------------------------------------------------------
 
@@ -176,39 +143,6 @@ class ReferenceGraph:
     # Queries (the "dead things")
 
     # ----------------------------------------------------------------------
-
-    def dead_definitions(self, aggressive: bool) -> list[DefNode]:
-        """Top-level defs with no incoming reference, filtered by NEVER_FLAG.
-
-
-
-        Conservative: private symbols only.  Aggressive: also public symbols.
-
-        A def is *dead* when no module in the project references it by name
-
-        (in-repo references only; external consumers may still import it,
-
-        which is why aggressive public findings ask you to verify).
-
-        """
-
-        out: list[DefNode] = []
-
-        for node in self.definitions:
-            name = node.name
-
-            if name in NEVER_FLAG:
-                continue
-
-            if name in self.references:
-                continue  # referenced somewhere -> not dead
-
-            if not aggressive and not node.is_private:
-                continue  # conservative: private symbols only by default
-
-            out.append(node)
-
-        return out
 
     def dead_env_vars(self) -> list[tuple[str, list[str]]]:
         """Declared env vars with no Python reference, in declaration order.
@@ -296,61 +230,25 @@ class ReferenceGraph:
         return out
 
 
-def _top_level_symbols(mod: ast.Module) -> list[tuple[str, int]]:
-    """Return ``(name, lineno)`` for module-level function/class defs.
-
-
-
-    Only direct ``mod.body`` elements are considered, so defs inside an
-
-    ``if __name__ == "__main__":`` guard (the usual entry point) are not
-
-    treated as public API.
-
-    """
-
-    out: list[tuple[str, int]] = []
-
-    for node in mod.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            out.append((node.name, node.lineno))
-
-    return out
-
-
-def _referenced_names(mod: ast.Module) -> set[str]:
-    """Return every name referenced in ``mod`` (Name.id + Attribute.attr).
-
-
-
-    A def/class name is *not* emitted as a ``Name`` by the AST (it lives in the
-
-    ``name`` field), so a symbol appears here **only when it is actually
-
-    referenced** — exactly the distinction the code rule needs.
-
-    """
-
-    out: set[str] = set()
-
-    for node in ast.walk(mod):
-        if isinstance(node, ast.Name):
-            out.add(node.id)
-
-        if isinstance(node, ast.Attribute):
-            out.add(node.attr)
-
-    return out
-
-
 def _module_bool_constants(mod: ast.Module) -> dict[str, tuple[bool, int]]:
     """Find literal module assignments with no other visible binding."""
+    assignments = [
+        node
+        for node in mod.body
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, bool)
+    ]
+    if not assignments:
+        return {}
     writes = binding_counts(mod)
     if writes is None:
         return {}
 
     constants: dict[str, tuple[bool, int]] = {}
-    for node in mod.body:
+    for node in assignments:
         if (
             isinstance(node, ast.Assign)
             and len(node.targets) == 1
@@ -411,15 +309,38 @@ def _collect_flag_usages(
         if test is None:
             continue
         name, negated = _test_flag(test)
+        if isinstance(test, ast.Constant) and isinstance(test.value, bool):
+            name = str(test.value)
         if name is None or name not in constants:
             continue
-        _, assignment_line = constants[name]
+        value, assignment_line = constants[name]
         if assignment_line >= test.lineno:
             continue
 
         kind = type(condition).__name__.lower()
         has_orelse = isinstance(condition, ast.IfExp) or (
             isinstance(condition, ast.If) and bool(condition.orelse)
+        )
+        effective = value != negated
+        dead: list[ast.AST] = []
+        if isinstance(condition, (ast.If, ast.While)):
+            if not effective:
+                dead = list(condition.body)
+            elif isinstance(condition, ast.If):
+                dead = list(condition.orelse)
+        elif isinstance(condition, ast.IfExp):
+            dead = [condition.orelse if effective else condition.body]
+        span = None
+        if dead and isinstance(dead[0], (ast.stmt, ast.expr)):
+            last = dead[-1]
+            if isinstance(last, (ast.stmt, ast.expr)) and last.end_lineno is not None:
+                span = (dead[0].lineno, last.end_lineno)
+        removable = (
+            isinstance(condition, ast.If)
+            and condition is statement
+            and not effective
+            and not condition.orelse
+            and condition.end_lineno is not None
         )
         out.append(
             FlagUsage(
@@ -429,6 +350,8 @@ def _collect_flag_usages(
                 negated=negated,
                 has_orelse=has_orelse,
                 assignment_line=assignment_line,
+                span=span,
+                removable=removable,
             )
         )
     return out
@@ -469,7 +392,8 @@ def _parse_ci_jobs(workflow: Any, rel: str) -> dict[str, CIJobNode]:
         if "uses" in fields and (not uses or steps is not None):
             raise ValueError("expected a reusable workflow or a sequence of steps")
 
-        dead_steps: list[tuple[int, str, str]] = []
+        dead_steps: list[tuple[int, str, str, int, bool]] = []
+        local_uses = [uses] if uses and uses.startswith("./") else []
         if steps is not None:
             for index, step in enumerate(steps.value, 1):
                 step_fields = _yaml_fields(step)
@@ -477,10 +401,23 @@ def _parse_ci_jobs(workflow: Any, rel: str) -> dict[str, CIJobNode]:
                 condition = _yaml_scalar(step_fields.get("if"))
                 run = _yaml_scalar(step_fields.get("run"))
                 line = step.start_mark.line + 1
-                if condition is not None and condition.strip().lower() == "false":
-                    dead_steps.append((line, name, "if_false"))
+                last = step.value[-1][1] if step.value else step
+                end = max(line, last.end_mark.line + bool(last.end_mark.column))
+                step_use = _yaml_scalar(step_fields.get("uses"))
+                if step_use and step_use.startswith("./"):
+                    local_uses.append(step_use)
+                if condition is not None and condition.strip().lower() in {
+                    "false",
+                    "${{ false }}",
+                }:
+                    editable = (
+                        not step.flow_style
+                        and not steps.flow_style
+                        and len(steps.value) > 1
+                    )
+                    dead_steps.append((line, name, "if_false", end, editable))
                 elif run is not None and not run.strip() and "uses" not in step_fields:
-                    dead_steps.append((line, name, "empty_run"))
+                    dead_steps.append((line, name, "empty_run", end, False))
 
         needs = fields.get("needs")
         need_ids: list[str] = []
@@ -499,8 +436,108 @@ def _parse_ci_jobs(workflow: Any, rel: str) -> dict[str, CIJobNode]:
             line=job_lines[job_id],
             needs_line=needs.start_mark.line + 1 if needs is not None else None,
             uses_workflow=bool(uses),
+            local_uses=tuple(local_uses),
         )
     return out
+
+
+def _literal_disabled(fields: dict[str, Any], platform: str) -> bool:
+    if platform == "gitlab":
+        if _yaml_scalar(fields.get("when")) == "never" and "rules" not in fields:
+            return True
+        rules = fields.get("rules")
+        return bool(
+            rules is not None
+            and rules.id == "sequence"
+            and len(rules.value) == 1
+            and set(rule := _yaml_fields(rules.value[0])) == {"when"}
+            and _yaml_scalar(rule["when"]) == "never"
+        )
+    if platform == "circleci":
+        condition = fields.get("when")
+        return bool(
+            condition is not None
+            and condition.id == "scalar"
+            and condition.style is None
+            and condition.value.lower() == "false"
+        )
+    checks = {
+        "buildkite": (("if", "false"), ("skip", "true")),
+        "azure": (("condition", "false"), ("enabled", "false")),
+    }
+    return any(
+        (_yaml_scalar(fields.get(key)) or "").lower() == value
+        for key, value in checks[platform]
+    )
+
+
+def _alternate_pipeline(workflow: Any, rel: str) -> dict[str, CIJobNode]:
+    fields = _yaml_fields(workflow)
+    if rel.startswith(".github/actions/") or rel in {"action.yml", "action.yaml"}:
+        runs = _yaml_fields(fields.get("runs"))
+        if _yaml_scalar(runs.get("using")) != "composite":
+            return {}
+        return _parse_ci_jobs(
+            _Mapping("jobs", _Mapping("composite", fields["runs"])), rel
+        )
+    platform = (
+        "gitlab"
+        if rel.startswith(".gitlab")
+        else "circleci"
+        if rel.startswith(".circleci/")
+        else "buildkite"
+        if rel.startswith(".buildkite/")
+        else "azure"
+    )
+    pending = list(fields.items())
+    disabled: list[tuple[int, str, str, int, bool]] = []
+    seen: set[int] = set()
+    containers = {"jobs", "steps", "workflows", "stages"}
+    while pending:
+        name, node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        if node.id == "sequence" and name in containers:
+            pending.extend(
+                (f"{name} #{index}", child) for index, child in enumerate(node.value, 1)
+            )
+        elif node.id == "mapping":
+            child_fields = _yaml_fields(node)
+            if name in containers:
+                pending.extend(child_fields.items())
+                continue
+            if platform == "gitlab" and (
+                name.startswith(".")
+                or not ({"script", "trigger", "extends"} & child_fields.keys())
+            ):
+                continue
+            if _literal_disabled(child_fields, platform):
+                line = node.start_mark.line + 1
+                label = _yaml_scalar(child_fields.get("name")) or name
+                disabled.append((line, label, f"{platform} disabled", line, False))
+            pending.extend(
+                (key, child_fields[key]) for key in containers if key in child_fields
+            )
+    return {
+        platform: CIJobNode(
+            platform, rel, True, tuple(sorted(disabled)), (), 1, None, False
+        )
+    }
+
+
+class _Mapping:
+    """Provide one synthetic YAML mapping around an existing composite run."""
+
+    id = "mapping"
+
+    def __init__(self, key: str, node: Any) -> None:
+        from types import SimpleNamespace
+
+        leaf = node.value[0][0]
+        self.value = [
+            (SimpleNamespace(id="scalar", value=key, start_mark=leaf.start_mark), node)
+        ]
 
 
 def _workflows(project: Project) -> dict[str, dict[str, CIJobNode]]:
@@ -519,9 +556,13 @@ def _workflows(project: Project) -> dict[str, dict[str, CIJobNode]]:
     for rel in project.workflow_files:
         try:
             with (project.root / rel).open(encoding="utf-8-sig") as source:
-                workflows[rel] = _parse_ci_jobs(
-                    yaml.compose(source, Loader=yaml.BaseLoader), rel
+                workflow = yaml.compose(source, Loader=yaml.BaseLoader)
+                parser = (
+                    _parse_ci_jobs
+                    if rel.startswith(".github/workflows/")
+                    else _alternate_pipeline
                 )
+                workflows[rel] = parser(workflow, rel)
         except (OSError, UnicodeError):
             project.skipped_inputs.append(ScanIssue(rel, "could not read workflow"))
         except (yaml.YAMLError, ValueError, RecursionError):
@@ -544,23 +585,14 @@ def build_graph(project: Project) -> ReferenceGraph:
 
     """
 
-    definitions: list[DefNode] = []
-
-    references: set[str] = set()
-
     flag_constants: dict[str, dict[str, tuple[bool, int]]] = {}
 
     flag_usages: dict[str, list[FlagUsage]] = {}
 
     for rel, mod in project.modules.items():
-        references.update(_referenced_names(mod))
-
-        for name, line in _top_level_symbols(mod):
-            definitions.append(
-                DefNode(name=name, file=rel, line=line, is_private=name.startswith("_"))
-            )
-
         consts = _module_bool_constants(mod)
+        consts["False"] = (False, 0)
+        consts["True"] = (True, 0)
 
         if consts:
             flag_constants[rel] = consts
@@ -571,8 +603,6 @@ def build_graph(project: Project) -> ReferenceGraph:
             flag_usages[rel] = usages
 
     return ReferenceGraph(
-        definitions=definitions,
-        references=frozenset(references),
         declared_env={
             name: list(files) for name, files in project.declared_env.items()
         },

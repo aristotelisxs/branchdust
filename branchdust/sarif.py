@@ -37,12 +37,19 @@ def _result(finding: Finding, rule_index: int) -> dict[str, Any]:
     if finding.evidence:
         result["properties"] = {"evidence": finding.evidence}
     related: list[dict[str, Any]] = []
-    for anchor in (finding.anchor, finding.related_anchor):
+    for anchor in (finding.anchor, finding.related_anchor or finding.cluster):
         if anchor is not None:
             location = _location(anchor.path, anchor.line)
             location["id"] = len(related) + 1
             location["message"] = {"text": f"{anchor.kind}: {anchor.subject}"}
             related.append(location)
+    if finding.span:
+        span = finding.span
+        location = _location(span.path, span.start)
+        location["physicalLocation"]["region"]["endLine"] = span.end
+        location["id"] = len(related) + 1
+        location["message"] = {"text": "Cleanup candidate span"}
+        related.append(location)
     if related:
         result["relatedLocations"] = related
     return result

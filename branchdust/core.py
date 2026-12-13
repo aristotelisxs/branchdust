@@ -5,16 +5,19 @@ from __future__ import annotations
 import ast
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import date
 from enum import IntEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .graph import ReferenceGraph
+    from .lifecycle import FlagReference
 
 Rule = Callable[["Project"], list["Finding"]]
 
 __all__ = [
+    "AnalysisOptions",
     "CleanupAnchor",
     "Finding",
     "Project",
@@ -22,6 +25,7 @@ __all__ = [
     "Rule",
     "ScanIssue",
     "Severity",
+    "SourceSpan",
     "scan",
 ]
 
@@ -69,6 +73,27 @@ class CleanupAnchor:
     line: int
 
 
+@dataclass(frozen=True)
+class SourceSpan:
+    """Inclusive, one-based source line interval."""
+
+    path: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class AnalysisOptions:
+    """Explicit analysis inputs. Supply a date to evaluate lifecycle annotations."""
+
+    public_modules: tuple[str, ...] = ()
+    flag_patterns: tuple[str, ...] = ()
+    as_of: date | None = None
+    env_templates: tuple[str, ...] = ()
+    flag_files: tuple[str, ...] = ()
+    flag_scopes: tuple[tuple[str, tuple[str, ...]], ...] = ()
+
+
 @dataclass
 class Finding:
     """A single dead-weight finding.
@@ -90,6 +115,11 @@ class Finding:
     anchor: CleanupAnchor | None = None
     related_anchor: CleanupAnchor | None = None
     previous_message: str | None = None
+    span: SourceSpan | None = None
+    edit_span: SourceSpan | None = None
+    removable: bool = False
+    confidence: str | None = None
+    cluster: CleanupAnchor | None = None
 
     def sort_key(self) -> tuple[int, str, str, int]:
         """Deterministic ordering: severity desc, kind, path, line."""
@@ -145,6 +175,18 @@ class Project:
     skipped_python: list[ScanIssue] = field(default_factory=list)
     skipped_inputs: list[ScanIssue] = field(default_factory=list)
     env_lines: dict[tuple[str, str], int] = field(default_factory=dict)
+    options: AnalysisOptions = field(default_factory=AnalysisOptions)
+    uncertain_names: set[str] = field(default_factory=set)
+    unknown_references: bool = False
+    env_casefold: set[str] = field(default_factory=set)
+    entry_points: set[str] = field(default_factory=set)
+    extra_files: int = 0
+    flag_expiries: dict[tuple[str, int], date] = field(default_factory=dict)
+    deployment_files: list[PurePosixPath] = field(default_factory=list)
+    env_references_incomplete: bool = False
+    dynamic_modules: set[str] = field(default_factory=set)
+    flag_references: list[FlagReference] = field(default_factory=list)
+    declared_flags: list[FlagReference] = field(default_factory=list)
 
 
 @dataclass
@@ -156,6 +198,7 @@ class Report:
     rules: Sequence[str] = field(default_factory=list)
     files_scanned: int = 0
     skipped: list[ScanIssue] = field(default_factory=list)
+    flag_references: list[FlagReference] = field(default_factory=list)
 
     @property
     def incomplete(self) -> bool:
@@ -196,9 +239,9 @@ class Report:
             return anchor
 
         for finding in findings:
-            source, target = finding.anchor, finding.related_anchor
+            source, target = finding.anchor, finding.related_anchor or finding.cluster
             if source is not None and target is not None and target in parents:
-                parents[representative(target)] = representative(source)
+                parents[representative(source)] = representative(target)
 
         groups: dict[CleanupAnchor | int, list[Finding]] = {}
         for index, finding in enumerate(findings):
@@ -253,6 +296,8 @@ def scan(
     aggressive: bool = False,
     ignore: Sequence[str] | None = None,
     baseline: set[str] | None = None,
+    *,
+    options: AnalysisOptions | None = None,
 ) -> Report:
     """Scan a project directory for dead weight.
 
@@ -273,11 +318,16 @@ def scan(
 
     from .collect import collect
 
-    project = collect(root)
+    project = collect(root, options or AnalysisOptions())
     project.aggressive = aggressive
     from .graph import build_graph  # lazy: .graph imports Project from core
+    from .lifecycle import expired_flags, flag_references
 
     project.graph = build_graph(project)
+    project.flag_references = sorted(
+        [*flag_references(project), *project.declared_flags],
+        key=lambda ref: (ref.path, ref.line, ref.provider, ref.key),
+    )
     findings: list[Finding] = []
     rules = _resolve_rule_modules()
     for rule in rules:
@@ -294,6 +344,7 @@ def scan(
                     evidence=f"Rule {rule.__name__} failed before returning findings.",
                 )
             )
+    findings.extend(expired_flags(project))
     if ignore:
         findings = [f for f in findings if _should_keep(f, ignore)]
     if baseline:
@@ -303,12 +354,16 @@ def scan(
         findings=findings,
         rules=[r.__name__ for r in rules],
         files_scanned=(
-            len(project.modules) + len(project.env_files) + len(project.graph.workflows)
+            len(project.modules)
+            + len(project.env_files)
+            + len(project.graph.workflows)
+            + project.extra_files
         ),
         skipped=sorted(
             project.skipped_python + project.skipped_inputs,
             key=lambda issue: (issue.path, issue.reason),
         ),
+        flag_references=project.flag_references,
     )
 
 
@@ -324,11 +379,29 @@ class CleanupUnit:
     kind: str | None = None
     findings: list[Finding] = field(default_factory=list)
 
+    @property
+    def removable_lines(self) -> int:
+        """Count unique source lines in identified cleanup spans."""
+        spans = sorted(
+            (f.span.path, f.span.start, f.span.end)
+            for f in self.findings
+            if f.span is not None
+        )
+        total, previous_path, previous_end = 0, "", 0
+        for path, start, end in spans:
+            if path != previous_path:
+                previous_path, previous_end = path, 0
+            total += max(0, end - max(previous_end, start - 1))
+            previous_end = max(previous_end, end)
+        return total
+
     def summary(self) -> str:
         tail = f" (mostly {self.kind})" if self.kind else ""
-        return (
-            f"{len(self.findings)} dead weight item(s) related to {self.subject}{tail}"
+        lines = (
+            f", {self.removable_lines} candidate lines" if self.removable_lines else ""
         )
+        label = f"{len(self.findings)} dead weight item(s) related to {self.subject}"
+        return label + tail + lines
 
 
 def _dominant_kind(findings: list[Finding]) -> str | None:

@@ -1,0 +1,7 @@
+- id: branchdust
+  name: BranchDust
+  description: Scan the complete checkout for stale Python configuration and code.
+  language: python
+  entry: branchdust .
+  pass_filenames: false
+  always_run: true

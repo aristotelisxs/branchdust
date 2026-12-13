@@ -34,7 +34,7 @@ When PyYAML is absent, indicate that workflow checks are unavailable if workflow
 ## 3. Repair SARIF and the GitHub Action
 
 - In [the exporter](../branchdust/sarif.py), emit `version: "2.1.0"` and a `runs` array with the tool driver and results in each run. Use valid SARIF levels, including `note` for `LOW`. Preserve evidence in a schema-supported field and emit repository-relative artifact URIs. Validate empty and populated reports, including findings without a location, against the SARIF 2.1.0 schema. Use the [GitHub-supported SARIF subset](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support) when choosing fields.
-- Put the [local action](../.github/actions/branchdust/action.yml) in a directory containing `action.yml` and use `runs.using: composite`. Reference its directory from the [workflow](../.github/workflows/ci.yml). Test the current checkout using `.[ci]` before the package exists on PyPI.
+- Put the [local action](../action.yml) in a directory containing `action.yml` and use `runs.using: composite`. Reference its directory from the [workflow](../.github/workflows/ci.yml). Test the current checkout using `.[ci]` before the package exists on PyPI.
 - Upload SARIF once, with the permissions required by the upload step. Verify the analysis and upload on a workflow run with code scanning enabled and document the expected behavior where upload permissions are unavailable. Keep scan-only output usable in those contexts.
 
 ## 4. Verify the distribution

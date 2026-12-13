@@ -17,6 +17,7 @@ easy to commit to a repo.
 from __future__ import annotations
 
 import tomllib
+from datetime import date
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
@@ -63,12 +64,21 @@ def load_config(path: Path, *, strict: bool = False) -> dict[str, Any]:
 
 
 def _validate_config(data: dict[str, Any], filename: str) -> None:
-    for section in ("ignore", "baseline"):
+    for section in ("ignore", "baseline", "api", "flags", "env"):
         if section in data and not isinstance(data[section], dict):
             raise ValueError(f"{filename}: {section} must be a table")
-    paths = data.get("ignore", {}).get("paths", [])
-    if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
-        raise ValueError(f"{filename}: ignore.paths must be an array of strings")
+    for section, key in (
+        ("ignore", "paths"),
+        ("api", "public_modules"),
+        ("flags", "call_patterns"),
+        ("flags", "files"),
+        ("env", "templates"),
+    ):
+        values = data.get(section, {}).get(key, [])
+        if not isinstance(values, list) or not all(
+            isinstance(value, str) for value in values
+        ):
+            raise ValueError(f"{filename}: {section}.{key} must be an array of strings")
     baseline = data.get("baseline", {}).get("file")
     if baseline is not None and (not isinstance(baseline, str) or not baseline.strip()):
         raise ValueError(f"{filename}: baseline.file must be a nonempty string")
@@ -79,11 +89,18 @@ def _validate_config(data: dict[str, Any], filename: str) -> None:
         prefix = f"{filename}: suppress entry {index}"
         if not isinstance(entry, dict):
             raise ValueError(f"{prefix} must be a table")
-        for key in ("rule", "key", "reason"):
+        for key in ("rule", "key", "reason", "path"):
             if key == "rule" or key in entry:
                 value = entry.get(key)
                 if not isinstance(value, str) or not value.strip():
                     raise ValueError(f"{prefix}.{key} must be a nonempty string")
+        if "expires" in entry:
+            raw = str(entry["expires"])
+            try:
+                if date.fromisoformat(raw).isoformat() != raw:
+                    raise ValueError
+            except ValueError:
+                raise ValueError(f"{prefix}.expires must use YYYY-MM-DD") from None
 
 
 def load_baseline(path: Path) -> set[str]:

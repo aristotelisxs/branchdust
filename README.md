@@ -6,6 +6,9 @@ BranchDust finds stale configuration and code in Python projects. It scans
 the checkout offline, without importing or executing the application. The
 base install has zero runtime dependencies and requires Python 3.11 or later.
 
+See the [integration guide](docs/integrations.md) for framework-aware settings
+checks, PR-only reporting, cleanup diffs, and editor diagnostics.
+
 ## Quickstart
 
 ```bash
@@ -21,29 +24,29 @@ lookup in `app.py`, an advisory run reports:
 BranchDust found 1 issue(s) across 2 scanned file(s): env_var=1.
 
   [MEDIUM   ] Env var `RETIRED_API_KEY` has no supported literal lookup in scanned Python. (.env.example:1)
-            evidence: Declared in .env.example:1. Checked literal os.environ and os.getenv lookups.
+            evidence: Declared in .env.example:1. Checked literal Python settings and supported deployment references.
 ```
 
 ## What it checks
 
 | Rule | Evidence and scope |
 |---|---|
-| `env_var` | Finds declared keys without a supported literal read. Reads `.env.example`, `.env.sample`, and `.env.local.example` and reports keys and locations. Supports literal `os.getenv`, `os.environ[...]`, and `os.environ.get` through direct, unambiguous imports and aliases. |
-| `flag` | Checks direct module-level conditions after a single literal Boolean assignment. Skips nested guards and ambiguous bindings. |
-| `code` | Identifies private top-level functions and classes without a matching name reference in scanned Python. `--aggressive` includes public definitions. |
-| `ci_step` | Checks GitHub Actions for steps with a literal false condition or an empty command. `--aggressive` also checks jobs without work and missing or idle job dependencies. Install with `pip install "branchdust[ci]"`. |
+| `env_var` | Finds template keys without a supported reference in Python settings APIs or deployment files. Reports keys and source locations. |
+| `flag` | Checks direct module-level Boolean guards and reports unreachable branch spans. Configured flag providers and defaults appear in the JSON inventory. |
+| `code` | Identifies private top-level functions and classes unreachable from recognized entry points. `--aggressive` includes public definitions outside configured and exported APIs. |
+| `ci_step` | Checks GitHub Actions and literal inactive constructs in GitLab CI, CircleCI, Buildkite, and Azure Pipelines. Install with `pip install "branchdust[ci]"`. |
 
-Review findings before removing anything. Settings frameworks, indirect or
-dynamic lookups, deployment and shell consumers, and runtime mutation can
-hide env and flag uses. Dynamic registration, decorators, and external
-consumers can hide references to definitions. Alias detection covers direct
+Review findings before removing anything. Unsupported settings patterns,
+dynamic lookups, and runtime mutation can hide env and flag uses. Dynamic
+registration and external consumers can hide references to definitions. Alias detection covers direct
 imports in modules and functions and skips names with competing visible
 bindings. Workflow analysis covers the supported job and step structures.
 
 Skipped inputs appear on stderr in human output and under `skipped` in JSON.
-The JSON `incomplete` field indicates incomplete coverage. If a Python file
-cannot be analyzed, env and unused-code conclusions are withheld because that
-file could contain a reference. Install the optional CI extra to check
+The JSON `incomplete` field indicates incomplete coverage. An unreadable
+Python file can withhold env and unused-code conclusions. If a readable file
+has invalid syntax, matching identifiers are withheld and other candidates
+can still be reviewed. Install the optional CI extra to check
 workflows when the report says those checks were unavailable. Directory
 symlinks are outside the scan scope.
 
@@ -86,7 +89,7 @@ unsuppressed finding, and `2` means a usage, input, or output error.
 `--fail-on` gates on any finding and takes precedence over a severity
 threshold. Check coverage separately if your CI requires a complete scan.
 
-The [local GitHub Action](.github/actions/branchdust/action.yml) installs from
+The [local GitHub Action](action.yml) installs from
 the action's checkout and can write SARIF without upload permissions. This
 repository's CI preserves the file as a workflow artifact. Set the repository
 variable `BRANCHDUST_CODE_SCANNING` to `true` where code scanning is enabled

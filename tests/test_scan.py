@@ -124,7 +124,9 @@ def test_incomplete_scan_withholds_absence_findings(
         monkeypatch.setattr(tokenize, "open", selective_open)
 
     report = scan(root)
-    assert report.incomplete and report.findings == []
+    assert report.incomplete
+    expected_kinds = ["code"] if reason == "could not parse Python source" else []
+    assert [finding.kind for finding in report.findings] == expected_kinds
     assert report.files_scanned == 2
     expected = {"path": "bad.py", "reason": reason}
     args = _build_parser().parse_args([str(root), "--json"])

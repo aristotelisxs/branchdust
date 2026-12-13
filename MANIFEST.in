@@ -1,3 +1,4 @@
 include docs/logo.svg
-include docs/release-spec.md docs/advisory-pilot.md
+include docs/release-spec.md docs/advisory-pilot.md docs/integrations.md
+include action.yml .pre-commit-hooks.yaml integrations/review.cjs tests/review.test.cjs
 recursive-include tests *.py

@@ -8,6 +8,7 @@ rules that detect them. Static, offline, zero runtime dependencies.
 from __future__ import annotations
 
 from .core import (
+    AnalysisOptions,
     CleanupAnchor,
     CleanupUnit,
     Finding,
@@ -16,12 +17,14 @@ from .core import (
     Rule,
     ScanIssue,
     Severity,
+    SourceSpan,
     scan,
 )
 
 __version__ = "0.1.0"
 
 __all__ = [
+    "AnalysisOptions",
     "CleanupAnchor",
     "CleanupUnit",
     "Finding",
@@ -30,6 +33,7 @@ __all__ = [
     "Rule",
     "ScanIssue",
     "Severity",
+    "SourceSpan",
     "__version__",
     "scan",
 ]
