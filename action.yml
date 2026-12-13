@@ -55,6 +55,7 @@ runs:
       env:
         SCAN_CHANGED: ${{ inputs.changed_since }}
         SCAN_PR_BASE: ${{ github.event.pull_request.base.sha }}
+        SCAN_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         SCAN_ANNOTATE: ${{ inputs.annotate }}
         SCAN_PATH: ${{ inputs.path }}
         SCAN_AGGRESSIVE: ${{ inputs.aggressive }}
@@ -82,6 +83,10 @@ runs:
         if [[ "$SCAN_ANNOTATE" == "true" && -n "$SCAN_PR_BASE" ]]; then
           base="${SCAN_CHANGED:-$SCAN_PR_BASE}"
           if [[ -n "$SCAN_BASELINE_UPDATE" ]]; then
+            exit 0
+          fi
+          if [[ "$(git -C "$SCAN_PATH" rev-parse HEAD)" != "$SCAN_PR_HEAD" ]]; then
+            echo "::notice::BranchDust inline annotations require checkout of the pull request head."
             exit 0
           fi
           if ! git -C "$SCAN_PATH" rev-parse --verify --end-of-options "$base^{commit}" >/dev/null 2>&1; then

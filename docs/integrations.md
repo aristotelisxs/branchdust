@@ -96,10 +96,12 @@ steps:
   - uses: actions/checkout@v4
     with:
       fetch-depth: 0
+      ref: ${{ github.event.pull_request.head.sha || github.sha }}
   - uses: aristotelisxs/branchdust@<release-ref>
 ```
 
 Inline comments are limited to changed lines in same-repository pull requests.
+The checkout must match the pull request head so comment positions are valid.
 Set `annotate: "false"` for scan-only operation. Fork and Dependabot requests
 use scan-only operation by default. Keep the workflow on `pull_request`.
 
