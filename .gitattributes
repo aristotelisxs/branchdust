@@ -1,0 +1,7 @@
+* text=auto
+*.py text=auto
+*.md text=auto
+*.toml text=auto
+*.yml text=auto
+*.yaml text=auto
+*.env.example text=auto

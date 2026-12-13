@@ -1,0 +1,3 @@
+include docs/logo.svg
+include docs/release-spec.md docs/advisory-pilot.md
+recursive-include tests *.py

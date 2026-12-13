@@ -1,0 +1,250 @@
+"""branchdust CLI."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from . import scan
+from .config import find_config, load_baseline, load_config, write_baseline_file
+from .core import Finding, Report, Severity
+from .sarif import to_sarif_str
+
+__all__ = ["main", "run"]
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="branchdust",
+        description=(
+            "Find dead weight in Python projects: declared-but-unused env vars "
+            "and always-true/always-false feature flags, dead code, and dead "
+            "CI steps."
+        ),
+    )
+    parser.add_argument(
+        "path",
+        nargs="?",
+        default=".",
+        help="Directory to scan (default: current directory).",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print findings as JSON to stdout.",
+    )
+    parser.add_argument(
+        "--sarif",
+        metavar="FILE",
+        action="append",
+        default=[],
+        help="Write SARIF 2.1.0 output to FILE (repeatable; for CI upload).",
+    )
+    parser.add_argument(
+        "--fail-on",
+        action="store_true",
+        help="Exit with status 1 when any findings are present (for CI).",
+    )
+    parser.add_argument(
+        "--fail-on-severity",
+        type=str.upper,
+        choices=[severity.name for severity in Severity],
+        help="Exit with status 1 for unsuppressed findings at or above this severity.",
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help="Print only the one-line summary (omit per-finding evidence).",
+    )
+    parser.add_argument(
+        "--aggressive",
+        action="store_true",
+        help=(
+            "Opt-in: enable more aggressive (second-order) detection in the "
+            "code and ci_step rules."
+        ),
+    )
+    parser.add_argument(
+        "--ignore",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help=(
+            "Ignore a finding whose path matches PATTERN (repeatable). "
+            "Also read from .branchdust.toml (ignore.paths)."
+        ),
+    )
+    parser.add_argument(
+        "--baseline",
+        metavar="FILE",
+        help=(
+            "Suppress findings already known from a baseline file "
+            "(one fingerprint per line).  Also read from .branchdust.toml "
+            "(baseline.file)."
+        ),
+    )
+    parser.add_argument(
+        "--baseline-update",
+        metavar="FILE",
+        help="Write the current findings to a baseline file, then run.",
+    )
+    parser.add_argument(
+        "--units",
+        action="store_true",
+        help="Print cleanup units (findings grouped by feature/flag/var/job).",
+    )
+    return parser
+
+
+def _json(report: Report) -> str:
+    return json.dumps(
+        {
+            "count": report.count,
+            "files_scanned": report.files_scanned,
+            "rules": list(report.rules),
+            "incomplete": report.incomplete,
+            "skipped": [asdict(issue) for issue in report.skipped],
+            "findings": [_finding_json(finding) for finding in report.sort()],
+            "cleanup_units": [
+                {
+                    "subject": unit.subject,
+                    "kind": unit.kind,
+                    "findings": [_finding_json(finding) for finding in unit.findings],
+                }
+                for unit in report.cleanup_units()
+            ],
+        },
+        indent=2,
+    )
+
+
+def _finding_json(finding: Finding) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "kind": finding.kind,
+        "severity": finding.severity.name,
+        "message": finding.message,
+        "path": finding.path,
+        "line": finding.line,
+        "evidence": finding.evidence,
+    }
+    if finding.anchor is not None:
+        result["anchor"] = asdict(finding.anchor)
+    if finding.related_anchor is not None:
+        result["related_anchor"] = asdict(finding.related_anchor)
+    return result
+
+
+def _render(report: Report, quiet: bool) -> str:
+    lines: list[str] = [report.summary(), ""]
+    for f in report.sort():
+        loc = ""
+        if f.path:
+            loc = f.path
+            if f.line is not None:
+                loc = f"{loc}:{f.line}"
+            loc = f"  [{f.severity.name:9s}] {f.message} ({loc})"
+            lines.append(loc)
+            if f.evidence and not quiet:
+                lines.append(f"            evidence: {f.evidence}")
+        else:
+            lines.append(f"  [{f.severity.name:9s}] {f.message}")
+    return "\n".join(lines).rstrip()
+
+
+def _render_units(report: Report) -> str:
+    units = report.cleanup_units()
+    if not units:
+        return "No cleanup units (no subject-tagged findings)."
+    lines = ["Cleanup units:"]
+    for u in units:
+        lines.append(u.summary())
+        for f in u.findings:
+            loc = ""
+            if f.path:
+                loc = f" ({f.path}:{f.line})" if f.line is not None else f" ({f.path})"
+            lines.append(f"    - [{f.severity.name}] {f.message}{loc}")
+    return "\n".join(lines)
+
+
+def _suppresses(rules: dict[str, set[str | None]], finding: Finding) -> bool:
+    keys = rules.get(finding.kind, set())
+    return None in keys or finding.subject in keys
+
+
+def _scan(args: argparse.Namespace) -> Report:
+    root = Path(args.path).expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"Not a directory: {root}")
+    config_path = find_config(root)
+    cfg = load_config(config_path, strict=True) if config_path else {}
+    ignore = list(cfg.get("ignore", {}).get("paths", [])) + list(args.ignore)
+    report = scan(root, aggressive=args.aggressive, ignore=ignore)
+    suppressions: dict[str, set[str | None]] = {}
+    for entry in cfg.get("suppress", []):
+        suppressions.setdefault(entry["rule"], set()).add(entry.get("key"))
+    report.findings = [f for f in report.findings if not _suppresses(suppressions, f)]
+    if args.baseline_update:
+        write_baseline_file(Path(args.baseline_update).expanduser(), report.findings)
+        report.findings = []
+        return report
+    configured = cfg.get("baseline", {}).get("file")
+    if args.baseline or configured:
+        path = (
+            Path(args.baseline).expanduser()
+            if args.baseline
+            else (root / Path(configured).expanduser())
+        )
+        baseline = load_baseline(path)
+        report.findings = [f for f in report.findings if not f.is_baselined(baseline)]
+    return report
+
+
+def _output(args: argparse.Namespace, report: Report) -> None:
+    if args.sarif:
+        out = to_sarif_str(report)
+        for path in args.sarif:
+            Path(path).expanduser().write_text(out, encoding="utf-8")
+            if not args.quiet:
+                print(f"SARIF written to {path}")
+        if args.quiet:
+            print(report.summary())
+    elif args.units:
+        print(_render_units(report))
+    elif args.json:
+        print(_json(report))
+    elif args.quiet:
+        print(report.summary())
+    else:
+        print(_render(report, quiet=args.quiet))
+    if args.sarif or args.units or not args.json:
+        for issue in report.skipped:
+            print(f"Skipped {issue.path}: {issue.reason}", file=sys.stderr)
+
+
+def run(args: argparse.Namespace) -> int:
+    """Execute the scan for ``args`` and return the process exit code."""
+    try:
+        report = _scan(args)
+        _output(args, report)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"branchdust: {exc}", file=sys.stderr)
+        return 2
+    threshold = Severity.LOW if args.fail_on else None
+    if threshold is None and args.fail_on_severity:
+        threshold = Severity[args.fail_on_severity]
+    if threshold is not None:
+        return int(any(finding.severity >= threshold for finding in report.findings))
+    return 0
+
+
+def main() -> int:
+    """Console entry point."""
+    return run(_build_parser().parse_args())
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
