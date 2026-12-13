@@ -18,6 +18,16 @@ Each bar represents seven fresh CLI runs on Windows with Python 3.12,
 including startup and analysis. Labels show the Python lines in each checkout.
 See the [exact timings, pinned releases, and methodology](docs/benchmarks.md).
 
+On the upstream checkouts, Starlette, FastAPI, and Django returned no
+candidates. In SQLAlchemy, BranchDust flagged two literal `if True` guards
+used to preserve import formatting. Its code graph also reported eight
+private definitions with no path from a recognized entry point. A source
+check found callers for `_distill_params_20`, `_distill_raw_params`,
+`_unconfigured_mappers`, `_shallow_annotate`, and `_start_current_test`.
+The other three candidates, `_set_binops_check_loose`,
+`_preconfigure_traversals`, and `_string_deprecation_expect`, still need
+review.
+
 ## Quickstart
 
 ```bash
