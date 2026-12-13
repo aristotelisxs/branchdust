@@ -1,82 +1,58 @@
-# BranchDust benchmarks
+# BranchDust scan benchmarks
 
-These are end-to-end CLI timings from December 13, 2026. Each case ran nine
-times on Windows build 26300 with CPython 3.12.10, the `[ci]` extra, and an
-Intel Core i5-13400F. The runner timed fresh processes serially with normal
-OS file caching. Timings include interpreter startup, discovery, parsing,
-analysis, and the selected output mode. Stdout was discarded by the parent
-process. Python line counts are physical lines, including comments and blanks.
+The [README chart](../README.md#benchmarks) compares full release checkouts,
+including the libraries, tests, and examples. BranchDust scans them without
+installing their dependencies or running project code.
 
-The initial runs surfaced a rule error in both public repos. The code graph
-was passing import aliases to a counter as string values instead of counts.
-The benchmark was rerun after fixing the counter and adding a regression
-for an aliased import followed by a rebinding.
-
-## Real-project inputs
-
-- FastAPI 0.115.12, pinned to [`628c34e0cae200564d191c95d7edea78c88c4b5e`](https://github.com/fastapi/fastapi/tree/628c34e0cae200564d191c95d7edea78c88c4b5e)
-- Starlette 0.46.2, pinned to [`4a811767bcba6e933bf7a8b48edef5993ce8948e`](https://github.com/encode/starlette/tree/4a811767bcba6e933bf7a8b48edef5993ce8948e)
-
-BranchDust scanned both full source trees without installing their dependencies
-or running their code. Their default scans reported zero skipped inputs and
-zero candidates. The unmodified scans measure throughput. The controlled
-fixtures measure detection against expected findings.
-
-## Reproduce the runs
-
-From this checkout, install the optional workflow parser with
-`python -m pip install -e ".[ci]"`. Run all cases serially under the same
-interpreter. The public repos are only needed for the real-project cases.
-
-```bash
-git clone --depth 1 --branch 0.115.12 https://github.com/fastapi/fastapi.git build/benchmark-fastapi-0.115.12
-git clone --depth 1 --branch 0.46.2 https://github.com/encode/starlette.git build/benchmark-starlette-0.46.2
-git -C build/benchmark-fastapi-0.115.12 rev-parse HEAD
-git -C build/benchmark-starlette-0.46.2 rev-parse HEAD
-
-python -m tests.benchmark_scan --fixture smoke --mode json --runs 9
-python -m tests.benchmark_scan --repo build/benchmark-starlette-0.46.2 --runs 9
-python -m tests.benchmark_scan --repo build/benchmark-fastapi-0.115.12 --runs 9
-python -m tests.benchmark_scan --repo build/benchmark-fastapi-0.115.12 --mode json --runs 9
-python -m tests.benchmark_scan --fixture stress --runs 9
-```
-
-The [benchmark runner](../tests/benchmark_scan.py) reports every sample,
-the median and range, candidate counts by rule, and skipped inputs.
-The smoke fixture verifies one stale environment key, one unreachable flag
-branch, one orphaned helper, and one disabled GitHub Actions step. The stress
-fixture consists of 50,000 private functions across 100,000 lines.
-
-For the seeded FastAPI case, extract a fresh copy from the pinned commit.
-Place the four-rule fixture in that copy, using a distinct workflow name.
-
-```bash
-git -C build/benchmark-fastapi-0.115.12 archive --format=zip --output=../benchmark-fastapi-seeded.zip HEAD
-python -m zipfile -e build/benchmark-fastapi-seeded.zip build/benchmark-fastapi-seeded
-python - <<'PY'
-from pathlib import Path
-from tests.benchmark_scan import _smoke
-
-root = Path("build/benchmark-fastapi-seeded")
-fixture = root / "branchdust_benchmark_fixture"
-workflow = root / ".github/workflows/branchdust-benchmark-fixture.yml"
-assert not fixture.exists() and not workflow.exists()
-_smoke(fixture)
-(fixture / ".github/workflows/test.yml").rename(workflow)
-PY
-python -m tests.benchmark_scan --repo build/benchmark-fastapi-seeded --mode json --runs 9
-```
-
-The seeded scan returned exactly one finding per rule. The added env template
-also activated deployment reference scanning across the checkout.
+On December 13, 2026, each measurement used seven fresh CLI processes on Windows
+build 26300 with CPython 3.12.10, the `[ci]` extra, and an Intel Core
+i5-13400F. The runner executes cases serially with normal OS file caching.
+Timings include interpreter startup, discovery, parsing, analysis, and
+writing the summary to a discarded stream. Python line counts are physical
+lines, including comments and blanks.
 
 ## Measured times
 
-| Workload | Output | Median | Range |
-|---|---|---:|---:|
-| Four-rule fixture | JSON | 141.6 ms | 137.6–165.5 ms |
-| Starlette 0.46.2 | Quiet | 394.3 ms | 389.2–409.9 ms |
-| FastAPI 0.115.12 | Quiet | 1,509.0 ms | 1,487.1–2,020.8 ms |
-| FastAPI 0.115.12 | JSON | 1,440.4 ms | 1,408.4–1,469.3 ms |
-| FastAPI with four seeded cleanup cases | JSON | 2,263.9 ms | 2,108.6–2,333.2 ms |
-| Synthetic stress fixture | Quiet | 1,626.3 ms | 1,608.7–2,375.7 ms |
+| Checkout | Python lines | Median | Range |
+|---|---:|---:|---:|
+| Starlette 0.46.2 | 17,229 | 0.696 s | 0.671–0.763 s |
+| FastAPI 0.115.12 | 87,963 | 2.777 s | 2.741–2.817 s |
+| SQLAlchemy 2.0.40 | 586,783 | 13.728 s | 13.478–17.837 s |
+| Django 5.2 | 488,009 | 17.641 s | 17.333–29.757 s |
+
+Django's checkout includes one intentionally invalid Python test fixture
+that BranchDust reported as skipped. The other three scans reported no
+skipped inputs. None reported a rule error.
+
+## Pinned inputs
+
+- Starlette 0.46.2 at [`4a811767bcba6e933bf7a8b48edef5993ce8948e`](https://github.com/encode/starlette/tree/4a811767bcba6e933bf7a8b48edef5993ce8948e)
+- FastAPI 0.115.12 at [`628c34e0cae200564d191c95d7edea78c88c4b5e`](https://github.com/fastapi/fastapi/tree/628c34e0cae200564d191c95d7edea78c88c4b5e)
+- Django 5.2 at [`9e7cc2b628fe8fd3895986af9b7fc9525034c1b0`](https://github.com/django/django/tree/9e7cc2b628fe8fd3895986af9b7fc9525034c1b0)
+- SQLAlchemy 2.0.40 at [`b4d7376b4c074121917ac9ea509ac60346328acc`](https://github.com/sqlalchemy/sqlalchemy/tree/b4d7376b4c074121917ac9ea509ac60346328acc)
+
+## Reproduce the runs
+
+From the BranchDust checkout, install the project with
+`python -m pip install -e ".[ci]"`. Check that each clone's HEAD matches the
+pinned commit above before timing it.
+
+```bash
+mkdir -p build
+git clone --depth 1 --branch 0.46.2 https://github.com/encode/starlette.git build/benchmark-starlette-0.46.2
+git clone --depth 1 --branch 0.115.12 https://github.com/fastapi/fastapi.git build/benchmark-fastapi-0.115.12
+git clone --depth 1 --branch 5.2 https://github.com/django/django.git build/benchmark-django-5.2
+git clone --depth 1 --branch rel_2_0_40 https://github.com/sqlalchemy/sqlalchemy.git build/benchmark-sqlalchemy-2.0.40
+
+python -m tests.benchmark_scan --repo build/benchmark-starlette-0.46.2 --runs 7
+python -m tests.benchmark_scan --repo build/benchmark-fastapi-0.115.12 --runs 7
+python -m tests.benchmark_scan --repo build/benchmark-django-5.2 --runs 7
+python -m tests.benchmark_scan --repo build/benchmark-sqlalchemy-2.0.40 --runs 7
+```
+
+The [benchmark runner](../tests/benchmark_scan.py) records every sample,
+the median and range, finding counts by rule, and skipped inputs.
+
+The separate 100,000-line synthetic stress case took **1.674 s** median
+on the same machine. Reproduce it with
+`python -m tests.benchmark_scan --fixture stress --runs 7`.

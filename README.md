@@ -11,27 +11,12 @@ checks, PR-only reporting, cleanup diffs, and editor diagnostics.
 
 ## Benchmarks
 
-BranchDust scanned **87,963 Python lines in FastAPI in 1.51 s**. FastAPI and
-Starlette are open-source Python web frameworks. These runs cover their full
-release checkouts, including tests and examples. The seeded cases test one
-known issue per rule. The stress fixture contains 50,000 deliberately unused
-functions.
+![Median scan times. Starlette 0.70 seconds, FastAPI 2.78 seconds, SQLAlchemy 13.73 seconds, Django 17.64 seconds.](docs/benchmark-scan-times.svg)
 
-| Workload | Python lines | Output | Median | Cleanup candidates |
-|---|---:|---|---:|---:|
-| Four-rule fixture | 7 | JSON | 142 ms | 4 verified |
-| Starlette 0.46.2 | 17,229 | Quiet | 394 ms | 0 |
-| FastAPI 0.115.12 | 87,963 | Quiet | 1.51 s | 0 |
-| FastAPI 0.115.12 | 87,963 | JSON | 1.44 s | 0 |
-| FastAPI with four seeded cleanup cases | 87,970 | JSON | 2.26 s | 4 verified |
-| Synthetic stress fixture | 100,000 | Quiet | 1.63 s | 50,000 expected |
-
-Medians are from nine fresh CLI processes per case on Windows with Python
-3.12 and include startup, scanning, and output. All cases completed with
-zero skipped inputs and zero rule errors.
-The 100,000-line stress result is above the 250 ms performance target.
-See the [benchmark methodology and pinned inputs](docs/benchmarks.md) to
-reproduce the results.
+Median scan time for full release checkouts, including tests and examples.
+Each bar represents seven fresh CLI runs on Windows with Python 3.12,
+including startup and analysis. Labels show the Python lines in each checkout.
+See the [exact timings, pinned releases, and methodology](docs/benchmarks.md).
 
 ## Quickstart
 
