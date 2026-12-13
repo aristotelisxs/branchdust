@@ -82,7 +82,7 @@ class _Bindings(ast.NodeVisitor):
         self.names[node.name] += 1
 
     def visit_Import(self, node: ast.Import) -> None:
-        self.names.update(_imports(node, "", False))
+        self.names.update(_imports(node, "", False).keys())
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         self.names.update(entry.asname or entry.name for entry in node.names)

@@ -82,6 +82,23 @@ def test_template_opt_in_and_inherited_settings_prefix(tmp_path, capsys):
     assert finding["subject"] == "UNUSED"
 
 
+def test_module_import_counts_and_reachability_survive_rebinding(tmp_path):
+    _write(tmp_path, "live.py", "def _helper(): pass\n")
+    _write(tmp_path, "retired.py", "def _helper(): pass\n")
+    _write(
+        tmp_path,
+        "app.py",
+        "import live as active\nimport retired as shadow\n"
+        "shadow = object()\nactive._helper()\n",
+    )
+    (finding,) = scan(tmp_path).findings
+    assert (finding.kind, finding.path, finding.subject) == (
+        "code",
+        "retired.py",
+        "_helper",
+    )
+
+
 def test_scopes_graph_entry_points_and_clusters(tmp_path, capsys):
     _write(
         tmp_path,
